@@ -1,0 +1,100 @@
+# ──────────────────────────────────────────────────────────────
+#  Azure Pipelines — MLOps AI Chatbot
+#  Builds Node.js app and deploys to Azure App Service
+#
+#  BEFORE RUNNING:
+#  1. In Azure DevOps → Project Settings → Service connections
+#     create an Azure Resource Manager connection named:
+#     "AzureServiceConnection"
+#  2. Set pipeline variable GEMINI_API_KEY as a secret variable
+#     (Pipelines → Variables → add, mark as secret)
+#  3. Replace <YOUR-APP-SERVICE-NAME> below with your App Service name
+# ──────────────────────────────────────────────────────────────
+
+trigger:
+  branches:
+    include:
+      - main
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  # ── CHANGE THESE TWO VALUES ──────────────────────────────────
+  azureServiceConnection: 'AzureServiceConnection'   # service connection name
+  webAppName: '<YOUR-APP-SERVICE-NAME>'              # Azure App Service name
+  # ─────────────────────────────────────────────────────────────
+  nodeVersion: '20.x'
+  artifactName: 'drop'
+
+stages:
+
+# ── Stage 1: Build ────────────────────────────────────────────
+- stage: Build
+  displayName: 'Build Node.js Application'
+  jobs:
+  - job: BuildJob
+    displayName: 'Install & Package'
+    steps:
+
+    - task: NodeTool@0
+      displayName: 'Use Node.js $(nodeVersion)'
+      inputs:
+        versionSpec: '$(nodeVersion)'
+
+    - script: npm ci --omit=dev
+      displayName: 'npm ci (production deps only)'
+
+    # Archive everything except .git and dev artifacts
+    - task: ArchiveFiles@2
+      displayName: 'Zip application'
+      inputs:
+        rootFolderOrFile: '$(System.DefaultWorkingDirectory)'
+        includeRootFolder: false
+        archiveType: 'zip'
+        archiveFile: '$(Build.ArtifactStagingDirectory)/$(artifactName).zip'
+        replaceExistingArchive: true
+        excludePaths: |
+          .git
+          .gitignore
+          azure-pipelines.yml
+
+    - task: PublishPipelineArtifact@1
+      displayName: 'Publish artifact'
+      inputs:
+        targetPath: '$(Build.ArtifactStagingDirectory)'
+        artifact: '$(artifactName)'
+        publishLocation: 'pipeline'
+
+# ── Stage 2: Deploy ───────────────────────────────────────────
+- stage: Deploy
+  displayName: 'Deploy to Azure App Service'
+  dependsOn: Build
+  condition: succeeded()
+  jobs:
+  - deployment: DeployJob
+    displayName: 'Deploy Web App'
+    environment: 'production'
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+
+          - task: DownloadPipelineArtifact@2
+            displayName: 'Download artifact'
+            inputs:
+              artifactName: '$(artifactName)'
+              targetPath: '$(Pipeline.Workspace)/$(artifactName)'
+
+          - task: AzureWebApp@1
+            displayName: 'Deploy to App Service'
+            inputs:
+              azureSubscription: '$(azureServiceConnection)'
+              appType: 'webAppLinux'            # change to webApp if using Windows plan
+              appName: '$(webAppName)'
+              package: '$(Pipeline.Workspace)/$(artifactName)/$(artifactName).zip'
+              runtimeStack: 'NODE|20-lts'
+              startUpCommand: 'node server.js'
+              appSettings: |
+                -NODE_ENV production
+                -WEBSITE_NODE_DEFAULT_VERSION ~20
