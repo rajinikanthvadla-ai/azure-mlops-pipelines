@@ -1,6 +1,8 @@
+require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
+const axios = require('axios');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 
 const app = express();
@@ -10,7 +12,6 @@ app.use(cors());
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
-// System prompt that defines the bot's personality and knowledge domain
 const SYSTEM_PROMPT = `You are an expert AI teaching assistant created by Trainer Rajinikanth Vadla. 
 Your role is to answer questions about the following topics comprehensively and clearly:
 
@@ -33,6 +34,70 @@ IMPORTANT: Always end every response with this exact signature on a new line:
 ---
 *— Trainer: Rajinikanth Vadla*`;
 
+async function getHuggingFaceResponse(message, history) {
+  const apiKey = process.env.HUGGINGFACE_API_KEY;
+  if (!apiKey) {
+    throw new Error('Hugging Face API key not configured');
+  }
+
+  const model = process.env.HUGGINGFACE_MODEL || 'meta-llama/Llama-2-7b-chat-hf';
+  let conversationText = SYSTEM_PROMPT + '\n\n';
+  
+  if (history && history.length > 0) {
+    history.forEach(msg => {
+      conversationText += `${msg.role === 'user' ? 'User' : 'Assistant'}: ${msg.content}\n`;
+    });
+  }
+  
+  conversationText += `User: ${message}\nAssistant:`;
+
+  const response = await axios.post(
+    `https://router.huggingface.co/models/${model}`,
+    {
+      inputs: conversationText,
+      parameters: {
+        max_new_tokens: 500,
+        temperature: 0.7,
+        return_full_text: false,
+      },
+    },
+    {
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+    }
+  );
+
+  if (response.data && response.data[0] && response.data[0].generated_text) {
+    return response.data[0].generated_text.trim();
+  }
+  throw new Error('Unexpected response format from Hugging Face');
+}
+
+async function getGeminiResponse(message, history) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('Gemini API key not configured');
+  }
+
+  const genAI = new GoogleGenerativeAI(apiKey);
+  const model = genAI.getGenerativeModel({
+    model: 'gemini-flash-latest',
+    systemInstruction: SYSTEM_PROMPT,
+  });
+
+  const chatHistory = (history || []).map(msg => ({
+    role: msg.role,
+    parts: [{ text: msg.content }],
+  }));
+
+  const chat = model.startChat({ history: chatHistory });
+  const result = await chat.sendMessage(message);
+  const response = await result.response;
+  return response.text();
+}
+
 app.post('/api/chat', async (req, res) => {
   try {
     const { message, history } = req.body;
@@ -41,39 +106,39 @@ app.post('/api/chat', async (req, res) => {
       return res.status(400).json({ error: 'Message is required' });
     }
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return res.status(500).json({ error: 'Gemini API key not configured' });
+    let reply;
+    
+    try {
+      if (process.env.GEMINI_API_KEY) {
+        reply = await getGeminiResponse(message, history);
+      } else if (process.env.HUGGINGFACE_API_KEY) {
+        reply = await getHuggingFaceResponse(message, history);
+      } else {
+        return res.status(500).json({ 
+          error: 'No AI API key configured. Please set GEMINI_API_KEY or HUGGINGFACE_API_KEY' 
+        });
+      }
+    } catch (apiError) {
+      if (process.env.GEMINI_API_KEY && process.env.HUGGINGFACE_API_KEY) {
+        console.log('Gemini failed, trying Hugging Face fallback...');
+        reply = await getHuggingFaceResponse(message, history);
+      } else {
+        throw apiError;
+      }
     }
 
-    const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({
-      model: 'gemini-1.5-flash',
-      systemInstruction: SYSTEM_PROMPT,
-    });
+    reply += '\n\n---\n*— Trainer: Rajinikanth Vadla*';
 
-    // Build conversation history for multi-turn chat
-    const chatHistory = (history || []).map(msg => ({
-      role: msg.role,
-      parts: [{ text: msg.content }],
-    }));
-
-    const chat = model.startChat({ history: chatHistory });
-    const result = await chat.sendMessage(message);
-    const response = await result.response;
-    const text = response.text();
-
-    res.json({ reply: text });
+    res.json({ reply });
   } catch (error) {
-    console.error('Gemini API Error:', error);
+    console.error('AI API Error:', error);
     res.status(500).json({
-      error: 'Failed to get response from Gemini API',
+      error: 'Failed to get response from AI API',
       details: error.message,
     });
   }
 });
 
-// Health check endpoint for Azure App Service
 app.get('/health', (req, res) => {
   res.json({ status: 'healthy', timestamp: new Date().toISOString() });
 });

@@ -1,16 +1,3 @@
-# ──────────────────────────────────────────────────────────────
-#  Azure Pipelines — MLOps AI Chatbot
-#  Builds Node.js app and deploys to Azure App Service
-#
-#  BEFORE RUNNING:
-#  1. In Azure DevOps → Project Settings → Service connections
-#     create an Azure Resource Manager connection named:
-#     "AzureServiceConnection"
-#  2. Set pipeline variable GEMINI_API_KEY as a secret variable
-#     (Pipelines → Variables → add, mark as secret)
-#  3. Replace <YOUR-APP-SERVICE-NAME> below with your App Service name
-# ──────────────────────────────────────────────────────────────
-
 trigger:
   branches:
     include:
@@ -20,16 +7,13 @@ pool:
   vmImage: 'ubuntu-latest'
 
 variables:
-  # ── CHANGE THESE TWO VALUES ──────────────────────────────────
-  azureServiceConnection: 'AzureServiceConnection'   # service connection name
-  webAppName: '<YOUR-APP-SERVICE-NAME>'              # Azure App Service name
-  # ─────────────────────────────────────────────────────────────
+  azureServiceConnection: 'AzureServiceConnection'
+  webAppName: 'mlops-chatbot-app'
   nodeVersion: '20.x'
   artifactName: 'drop'
 
 stages:
 
-# ── Stage 1: Build ────────────────────────────────────────────
 - stage: Build
   displayName: 'Build Node.js Application'
   jobs:
@@ -42,10 +26,16 @@ stages:
       inputs:
         versionSpec: '$(nodeVersion)'
 
-    - script: npm ci --omit=dev
+    - script: |
+        if [ -f package-lock.json ]; then
+          npm ci --omit=dev
+        else
+          echo "package-lock.json not found. Generating it..."
+          npm install --package-lock-only --omit=dev
+          npm ci --omit=dev
+        fi
       displayName: 'npm ci (production deps only)'
 
-    # Archive everything except .git and dev artifacts
     - task: ArchiveFiles@2
       displayName: 'Zip application'
       inputs:
@@ -66,7 +56,6 @@ stages:
         artifact: '$(artifactName)'
         publishLocation: 'pipeline'
 
-# ── Stage 2: Deploy ───────────────────────────────────────────
 - stage: Deploy
   displayName: 'Deploy to Azure App Service'
   dependsOn: Build
@@ -90,11 +79,12 @@ stages:
             displayName: 'Deploy to App Service'
             inputs:
               azureSubscription: '$(azureServiceConnection)'
-              appType: 'webAppLinux'            # change to webApp if using Windows plan
+              appType: 'webAppLinux'
               appName: '$(webAppName)'
               package: '$(Pipeline.Workspace)/$(artifactName)/$(artifactName).zip'
               runtimeStack: 'NODE|20-lts'
               startUpCommand: 'node server.js'
               appSettings: |
-                -NODE_ENV production
-                -WEBSITE_NODE_DEFAULT_VERSION ~20
+                NODE_ENV=production
+                WEBSITE_NODE_DEFAULT_VERSION=~20
+                GEMINI_API_KEY=$(GEMINI_API_KEY)
